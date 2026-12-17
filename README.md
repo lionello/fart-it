@@ -37,11 +37,14 @@ cargo build --release
 cargo test
 ```
 
-Or with Nix:
+Or with Nix flakes:
 
 ```sh
-nix-build
+nix build
+nix run . -- --help
 ```
+
+The legacy Nix command is `nix-build`.
 
 ## Binary & Encoding Support
 
