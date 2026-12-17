@@ -56,6 +56,23 @@ impl FileEntry {
     }
 }
 
+/// Visits every matching file across multiple target specs (e.g. shell-expanded
+/// paths or multiple wildcard arguments).
+pub fn for_all_targets<F>(targets: &[Vec<u8>], opts: &Options, callback: &mut F) -> usize
+where
+    F: FnMut(&FileEntry) -> usize,
+{
+    let mut count = 0;
+    for target in targets {
+        count += for_all_wildcards(target, opts, callback);
+    }
+    count
+}
+
+fn has_glob_meta(bytes: &[u8]) -> bool {
+    bytes.iter().any(|&b| matches!(b, b'*' | b'?' | b'['))
+}
+
 /// Splits a comma-separated wildcard spec and visits every matching file.
 pub fn for_all_wildcards<F>(wildcard_spec: &[u8], opts: &Options, callback: &mut F) -> usize
 where
@@ -68,6 +85,53 @@ where
             continue;
         }
 
+        if piece == b"." {
+            count += visit_dir_smart(DIR_CURRENT, b"*", opts, callback);
+            continue;
+        }
+        if piece == b".." {
+            count += visit_dir_smart(DIR_PARENT, b"*", opts, callback);
+            continue;
+        }
+
+        // Ergonomic bare-directory handling & O(1) direct file fast path
+        // when the argument is a literal path (e.g. from Unix shell globbing).
+        if !has_glob_meta(piece) {
+            let as_path = PathBuf::from(bytes_to_os_string(piece));
+            if let Ok(meta) = fs::metadata(&as_path) {
+                if meta.is_dir() {
+                    let mut dir = piece.to_vec();
+                    if !ends_with_dir_sep(&dir) {
+                        dir.extend_from_slice(DIR_SEP);
+                    }
+                    count += visit_dir_smart(&dir, b"*", opts, callback);
+                    continue;
+                }
+                if meta.is_file() && !opts.recursive {
+                    let entry = match find_last_dir_sep(piece) {
+                        Some(idx) => FileEntry {
+                            dir_bytes: piece[..=idx].to_vec(),
+                            name_bytes: piece[idx + 1..].to_vec(),
+                        },
+                        None => FileEntry {
+                            dir_bytes: DIR_CURRENT.to_vec(),
+                            name_bytes: piece.to_vec(),
+                        },
+                    };
+                    if opts.verbose {
+                        let _ = writeln!(
+                            io::stderr(),
+                            "FART: processing {},{}",
+                            String::from_utf8_lossy(&entry.dir_bytes),
+                            String::from_utf8_lossy(&entry.name_bytes)
+                        );
+                    }
+                    count += callback(&entry);
+                    continue;
+                }
+            }
+        }
+
         let sep_idx = find_last_dir_sep(piece);
         if let Some(idx) = sep_idx {
             let dir = &piece[..=idx];
@@ -77,16 +141,23 @@ where
             } else {
                 count += visit_dir_smart(dir, pat, opts, callback);
             }
-        } else if piece == b"." {
-            count += visit_dir_smart(DIR_CURRENT, b"*", opts, callback);
-        } else if piece == b".." {
-            count += visit_dir_smart(DIR_PARENT, b"*", opts, callback);
         } else {
             count += visit_dir_smart(DIR_CURRENT, piece, opts, callback);
         }
     }
 
     count
+}
+
+fn ends_with_dir_sep(bytes: &[u8]) -> bool {
+    #[cfg(windows)]
+    {
+        bytes.ends_with(b"\\") || bytes.ends_with(b"/") || bytes.ends_with(b":")
+    }
+    #[cfg(not(windows))]
+    {
+        bytes.ends_with(b"/")
+    }
 }
 
 fn find_last_dir_sep(piece: &[u8]) -> Option<usize> {

@@ -10,7 +10,7 @@ use std::process;
 
 use fart::cli::{bytes_to_os_string, parse_args, print_usage, Options};
 use fart::cstyle::expand_cstyle;
-use fart::fs_walk::{for_all_wildcards, replace_file, FileEntry};
+use fart::fs_walk::{for_all_targets, replace_file, FileEntry};
 use fart::matcher::{Matcher, Replacer};
 use fart::stream::{
     grep_stream, is_binary_file, replace_stream, EagerSink, GrepOutputConfig,
@@ -30,16 +30,14 @@ fn run() -> i32 {
     let stdout = io::stdout();
     let mut out = stdout.lock();
 
-    if opts.help || opts.wildcard.is_none() {
+    if opts.help || opts.targets.is_empty() {
         let _ = print_usage(&mut out);
         return -1;
     }
 
-    let wildcard = opts.wildcard.as_deref().unwrap();
-
     // FIND mode: no find_string given — list matching files.
     if opts.find.is_none() {
-        let file_count = for_all_wildcards(wildcard, &opts, &mut |entry: &FileEntry| {
+        let file_count = for_all_targets(&opts.targets, &opts, &mut |entry: &FileEntry| {
             let _ = writeln!(out, "{}", entry.display_path());
             1
         });
@@ -124,18 +122,22 @@ fn run() -> i32 {
     }
 
     if grep_mode {
-        return run_grep(&opts, wildcard, &find, &mut out);
+        return run_grep(&opts, &find, &mut out);
     }
 
     let rep = replace.unwrap();
-    run_replace(&opts, wildcard, &find, &rep, &mut out)
+    run_replace(&opts, &find, &rep, &mut out)
 }
 
-fn run_grep<W: Write>(opts: &Options, wildcard: &[u8], find: &[u8], out: &mut W) -> i32 {
+fn is_stdin_targets(targets: &[Vec<u8>]) -> bool {
+    targets.len() == 1 && targets[0] == b"-"
+}
+
+fn run_grep<W: Write>(opts: &Options, find: &[u8], out: &mut W) -> i32 {
     let matcher = Matcher::new(find, opts.ignore_case, opts.whole_word);
 
     // Stdin mode
-    if wildcard == b"-" {
+    if is_stdin_targets(&opts.targets) {
         let count = if opts.filename {
             0
         } else {
@@ -166,7 +168,7 @@ fn run_grep<W: Write>(opts: &Options, wildcard: &[u8], find: &[u8], out: &mut W)
     let mut total_finds = 0usize;
     let mut total_files = 0usize;
 
-    for_all_wildcards(wildcard, opts, &mut |entry: &FileEntry| {
+    for_all_targets(&opts.targets, opts, &mut |entry: &FileEntry| {
         let display = entry.display_path();
         if opts.filename {
             let mut count = matcher.count_in_slice(&entry.name_bytes);
@@ -250,7 +252,6 @@ fn run_grep<W: Write>(opts: &Options, wildcard: &[u8], find: &[u8], out: &mut W)
 
 fn run_replace<W: Write>(
     opts: &Options,
-    wildcard: &[u8],
     find: &[u8],
     replace: &[u8],
     out: &mut W,
@@ -273,7 +274,7 @@ fn run_replace<W: Write>(
     }
 
     // Stdin -> stdout streaming replace
-    if wildcard == b"-" {
+    if is_stdin_targets(&opts.targets) {
         let count = if opts.filename {
             0
         } else {
@@ -318,7 +319,7 @@ fn run_replace<W: Write>(
     let mut preview_finds = 0usize;
     let mut total_files = 0usize;
 
-    for_all_wildcards(wildcard, opts, &mut |entry: &FileEntry| {
+    for_all_targets(&opts.targets, opts, &mut |entry: &FileEntry| {
         let display = entry.display_path();
         if opts.filename {
             let (new_name, count) = replacer.replace_in_slice(&entry.name_bytes);

@@ -400,3 +400,73 @@ fn empty_file_and_unchanged_file_not_touched_and_binary_grep() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("data.bin [1]"));
 }
 
+#[test]
+fn explicit_find_replace_flags_and_shell_expanded_files() {
+    let tmp = TempDir::new("explicit_flags");
+    fs::write(tmp.path().join("a.txt"), "hello -10 world\n").unwrap();
+    fs::write(tmp.path().join("b.txt"), "hello -10 again\n").unwrap();
+    fs::write(tmp.path().join("c.txt"), "hello -10 third\n").unwrap();
+
+    // Grep across multiple shell-expanded files using -F
+    let out = run_fart(tmp.path(), &["-F", "hello", "a.txt", "b.txt", "c.txt"]);
+    assert_eq!(out.status.code(), Some(3));
+
+    // Replace leading-dash strings across multiple files without needing `--`
+    let out = run_fart(
+        tmp.path(),
+        &["-F", "-10", "-R", "-20", "a.txt", "b.txt", "c.txt"],
+    );
+    assert_eq!(out.status.code(), Some(3));
+    assert_eq!(fs::read_to_string(tmp.path().join("a.txt")).unwrap(), "hello -20 world\n");
+    assert_eq!(fs::read_to_string(tmp.path().join("b.txt")).unwrap(), "hello -20 again\n");
+    assert_eq!(fs::read_to_string(tmp.path().join("c.txt")).unwrap(), "hello -20 third\n");
+
+    // Flags after file args + --remove
+    let out = run_fart(
+        tmp.path(),
+        &["a.txt", "b.txt", "--remove", "--find=-20"],
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(fs::read_to_string(tmp.path().join("a.txt")).unwrap(), "hello  world\n");
+    assert_eq!(fs::read_to_string(tmp.path().join("b.txt")).unwrap(), "hello  again\n");
+    assert_eq!(fs::read_to_string(tmp.path().join("c.txt")).unwrap(), "hello -20 third\n");
+
+    // No file args with -F/-R defaults to stdin -> stdout
+    let out = run_fart_stdin(tmp.path(), &["-q", "-F", "foo", "-R", "bar"], b"foo baz foo");
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.stdout, b"bar baz bar");
+}
+
+#[test]
+fn shell_expansion_error_hint_and_bare_directory_target() {
+    let tmp = TempDir::new("hint_and_dir");
+    fs::write(tmp.path().join("a.txt"), "keep a\n").unwrap();
+    fs::write(tmp.path().join("b.txt"), "keep b\n").unwrap();
+    fs::write(tmp.path().join("c.txt"), "keep c\n").unwrap();
+
+    // >3 positionals fails safely with hint and mutates nothing
+    let out = run_fart(tmp.path(), &["a.txt", "b.txt", "c.txt", "keep", "gone"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("shell expand a wildcard"));
+    assert!(stderr.contains("-F <find>"));
+    assert_eq!(fs::read_to_string(tmp.path().join("a.txt")).unwrap(), "keep a\n");
+
+    // Bare directory target (without trailing slash) works in FIND and recursive replace
+    fs::create_dir_all(tmp.path().join("sub/nested")).unwrap();
+    fs::write(tmp.path().join("sub/one.txt"), "ping\n").unwrap();
+    fs::write(tmp.path().join("sub/nested/two.txt"), "ping\n").unwrap();
+
+    let out = run_fart(tmp.path(), &["-r", "sub"]);
+    assert_eq!(out.status.code(), Some(2));
+
+    let out = run_fart(tmp.path(), &["-r", "-F", "ping", "-R", "pong", "sub"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(fs::read_to_string(tmp.path().join("sub/one.txt")).unwrap(), "pong\n");
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("sub/nested/two.txt")).unwrap(),
+        "pong\n"
+    );
+}
+
+

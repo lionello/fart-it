@@ -1,7 +1,8 @@
 //! Command-line argument parsing for `fart`.
 //!
-//! Preserves CLI compatibility with original `fart-it` (v1.99d), while using
-//! `OsString` so raw non-UTF-8 byte arguments work cleanly on Unix.
+//! Preserves CLI compatibility with original `fart-it` (v1.99d) while adding
+//! explicit `-F/--find` and `-R/--replace` flags so Unix shell-expanded globs
+//! (`fart -F foo -R bar *.txt`) work naturally without quoting or ambiguity.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
@@ -30,7 +31,8 @@ pub struct Options {
     pub backup: bool,
     pub preview: bool,
 
-    pub wildcard: Option<Vec<u8>>,
+    /// File paths / wildcards to process (1 or more; `b"-"` means stdin).
+    pub targets: Vec<Vec<u8>>,
     pub find: Option<Vec<u8>>,
     pub replace: Option<Vec<u8>>,
 }
@@ -57,7 +59,7 @@ impl Default for Options {
             adapt_case: false,
             backup: false,
             preview: false,
-            wildcard: None,
+            targets: Vec::new(),
             find: None,
             replace: None,
         }
@@ -91,7 +93,7 @@ pub fn bytes_to_os_string(bytes: &[u8]) -> OsString {
 }
 
 /// Parses CLI arguments (excluding `argv[0]`).
-/// Returns `(Options, error_messages)` where `opts.help` is set on invalid args.
+/// Returns `(Options, messages)` where `opts.help` is set on invalid args.
 pub fn parse_args<I, S>(args: I) -> (Options, Vec<String>)
 where
     I: IntoIterator<Item = S>,
@@ -101,13 +103,31 @@ where
     let mut messages = Vec::new();
     let mut do_options = true;
 
-    for raw in args {
-        let os: OsString = raw.into();
-        let bytes = os_str_to_bytes(&os);
+    let mut explicit_find: Option<Vec<u8>> = None;
+    let mut explicit_replace: Option<Vec<u8>> = None;
+    let mut positionals: Vec<Vec<u8>> = Vec::new();
+
+    let raw_args: Vec<Vec<u8>> = args
+        .into_iter()
+        .map(|s| os_str_to_bytes(&s.into()))
+        .collect();
+
+    let mut i = 0;
+    while i < raw_args.len() {
+        let bytes = &raw_args[i];
 
         #[cfg(windows)]
         if do_options && bytes.starts_with(b"/") && bytes.len() > 1 {
-            parse_short_options(&bytes[1..], &mut opts, &mut messages);
+            parse_short_options(
+                &bytes[1..],
+                &raw_args,
+                &mut i,
+                &mut opts,
+                &mut explicit_find,
+                &mut explicit_replace,
+                &mut messages,
+            );
+            i += 1;
             continue;
         }
 
@@ -117,59 +137,177 @@ where
                 if bytes.len() == 2 {
                     do_options = false;
                 } else {
-                    parse_long_option(&bytes[2..], &mut opts, &mut messages);
+                    parse_long_option(
+                        &bytes[2..],
+                        &raw_args,
+                        &mut i,
+                        &mut opts,
+                        &mut explicit_find,
+                        &mut explicit_replace,
+                        &mut messages,
+                    );
                 }
             } else {
-                parse_short_options(&bytes[1..], &mut opts, &mut messages);
+                parse_short_options(
+                    &bytes[1..],
+                    &raw_args,
+                    &mut i,
+                    &mut opts,
+                    &mut explicit_find,
+                    &mut explicit_replace,
+                    &mut messages,
+                );
             }
+            i += 1;
             continue;
         }
 
-        if opts.wildcard.is_none() {
-            if opts.verbose {
-                messages.push(format!(
-                    "FART: wild_card=\"{}\"",
-                    String::from_utf8_lossy(&bytes)
-                ));
-            }
-            opts.wildcard = Some(bytes);
-            continue;
-        }
+        positionals.push(bytes.clone());
+        i += 1;
+    }
 
-        if opts.find.is_none() {
-            if opts.verbose {
-                messages.push(format!(
-                    "FART: find_string=\"{}\"",
-                    String::from_utf8_lossy(&bytes)
-                ));
-            }
-            opts.find = Some(bytes);
-            continue;
-        }
+    if explicit_replace.is_some() && explicit_find.is_none() {
+        messages.push("Error: option -R/--replace requires -F/--find".to_string());
+        opts.help = true;
+        return (opts, messages);
+    }
 
-        if opts.replace.is_none() {
+    if let Some(find_bytes) = explicit_find {
+        // Explicit flag mode: EVERY positional argument is a file/wildcard target.
+        // If no targets are specified, default to stdin ("-").
+        if opts.verbose {
+            messages.push(format!(
+                "FART: find_string=\"{}\"",
+                String::from_utf8_lossy(&find_bytes)
+            ));
+        }
+        opts.find = Some(find_bytes);
+
+        if let Some(rep_bytes) = explicit_replace {
             if opts.verbose {
                 messages.push(format!(
                     "FART: replace_string=\"{}\"",
-                    String::from_utf8_lossy(&bytes)
+                    String::from_utf8_lossy(&rep_bytes)
                 ));
             }
-            opts.replace = Some(bytes);
-            continue;
+            opts.replace = Some(rep_bytes);
         }
 
-        messages.push(format!(
-            "Error: redundant argument \"{}\".",
-            String::from_utf8_lossy(&bytes)
-        ));
+        if positionals.is_empty() {
+            opts.targets.push(b"-".to_vec());
+        } else {
+            if opts.verbose {
+                for t in &positionals {
+                    messages.push(format!(
+                        "FART: wild_card=\"{}\"",
+                        String::from_utf8_lossy(t)
+                    ));
+                }
+            }
+            opts.targets = positionals;
+        }
+        return (opts, messages);
+    }
+
+    // Legacy positional mode: <wildcard>[,...] [find_string] [replace_string]
+    let max_pos = if opts.remove { 2 } else { 3 };
+    if positionals.len() > max_pos {
+        if opts.remove {
+            messages.push(
+                "Error: too many positional arguments for --remove (did your shell expand a wildcard?).\n\
+                 Hint: use explicit flags: fart --remove -F <find> <files...>\n   \
+                 or quote the wildcard: fart --remove \"*.txt\" <find>"
+                    .to_string(),
+            );
+        } else {
+            messages.push(
+                "Error: too many positional arguments (did your shell expand a wildcard?).\n\
+                 Hint: use explicit flags: fart -F <find> [-R <replace>] <files...>\n   \
+                 or quote the wildcard: fart \"*.txt\" <find> [replace]"
+                    .to_string(),
+            );
+        }
         opts.help = true;
+        return (opts, messages);
+    }
+
+    let mut iter = positionals.into_iter();
+    if let Some(wc) = iter.next() {
+        if opts.verbose {
+            messages.push(format!("FART: wild_card=\"{}\"", String::from_utf8_lossy(&wc)));
+        }
+        opts.targets.push(wc);
+    }
+    if let Some(find_bytes) = iter.next() {
+        if opts.verbose {
+            messages.push(format!(
+                "FART: find_string=\"{}\"",
+                String::from_utf8_lossy(&find_bytes)
+            ));
+        }
+        opts.find = Some(find_bytes);
+    }
+    if let Some(rep_bytes) = iter.next() {
+        if opts.verbose {
+            messages.push(format!(
+                "FART: replace_string=\"{}\"",
+                String::from_utf8_lossy(&rep_bytes)
+            ));
+        }
+        opts.replace = Some(rep_bytes);
     }
 
     (opts, messages)
 }
 
-fn parse_short_options(flags: &[u8], opts: &mut Options, messages: &mut Vec<String>) {
-    for &ch in flags {
+fn parse_short_options(
+    flags: &[u8],
+    raw_args: &[Vec<u8>],
+    arg_idx: &mut usize,
+    opts: &mut Options,
+    explicit_find: &mut Option<Vec<u8>>,
+    explicit_replace: &mut Option<Vec<u8>>,
+    messages: &mut Vec<String>,
+) {
+    let mut k = 0;
+    while k < flags.len() {
+        let ch = flags[k];
+        match ch {
+            b'F' | b'R' => {
+                let flag_name = if ch == b'F' { "-F/--find" } else { "-R/--replace" };
+                let val = if k + 1 < flags.len() {
+                    flags[k + 1..].to_vec()
+                } else if *arg_idx + 1 < raw_args.len() {
+                    *arg_idx += 1;
+                    raw_args[*arg_idx].clone()
+                } else {
+                    messages.push(format!("Error: option {flag_name} requires a value"));
+                    opts.help = true;
+                    return;
+                };
+
+                let slot = if ch == b'F' {
+                    &mut *explicit_find
+                } else {
+                    &mut *explicit_replace
+                };
+                if slot.is_some() {
+                    messages.push(format!("Error: option {flag_name} specified more than once"));
+                    opts.help = true;
+                } else {
+                    *slot = Some(val);
+                    if opts.verbose {
+                        messages.push(format!(
+                            "FART: --{}",
+                            if ch == b'F' { "find" } else { "replace" }
+                        ));
+                    }
+                }
+                return; // value consumed the rest of this short-option token
+            }
+            _ => {}
+        }
+
         let long_name = match ch {
             b'h' => {
                 opts.help = true;
@@ -252,10 +390,65 @@ fn parse_short_options(flags: &[u8], opts: &mut Options, messages: &mut Vec<Stri
                 messages.push(format!("FART: --{name}"));
             }
         }
+        k += 1;
     }
 }
 
-fn parse_long_option(opt: &[u8], opts: &mut Options, messages: &mut Vec<String>) {
+fn parse_long_option(
+    opt: &[u8],
+    raw_args: &[Vec<u8>],
+    arg_idx: &mut usize,
+    opts: &mut Options,
+    explicit_find: &mut Option<Vec<u8>>,
+    explicit_replace: &mut Option<Vec<u8>>,
+    messages: &mut Vec<String>,
+) {
+    // Handle `--find=VALUE` / `--find VALUE` and `--replace=VALUE` / `--replace VALUE`
+    let (name, inline_val) = match opt.iter().position(|&b| b == b'=') {
+        Some(eq) => (&opt[..eq], Some(&opt[eq + 1..])),
+        None => (opt, None),
+    };
+
+    if name == b"find" || name == b"replace" {
+        let is_find = name == b"find";
+        let flag_name = if is_find { "-F/--find" } else { "-R/--replace" };
+        let val = if let Some(v) = inline_val {
+            v.to_vec()
+        } else if *arg_idx + 1 < raw_args.len() {
+            *arg_idx += 1;
+            raw_args[*arg_idx].clone()
+        } else {
+            messages.push(format!("Error: option {flag_name} requires a value"));
+            opts.help = true;
+            return;
+        };
+
+        let slot = if is_find {
+            explicit_find
+        } else {
+            explicit_replace
+        };
+        if slot.is_some() {
+            messages.push(format!("Error: option {flag_name} specified more than once"));
+            opts.help = true;
+        } else {
+            *slot = Some(val);
+            if opts.verbose {
+                messages.push(format!("FART: --{}", String::from_utf8_lossy(name)));
+            }
+        }
+        return;
+    }
+
+    if inline_val.is_some() {
+        messages.push(format!(
+            "Error: option --{} does not take a value",
+            String::from_utf8_lossy(name)
+        ));
+        opts.help = true;
+        return;
+    }
+
     let matched = match opt {
         b"help" => {
             opts.help = true;
@@ -368,13 +561,19 @@ pub fn print_usage<W: Write>(mut w: W) -> io::Result<()> {
     writeln!(w)?;
     writeln!(
         w,
-        "Usage: fart [options] [--] <wildcard>[,...] [find_string] [replace_string]"
+        "Usage: fart [options] -F <find> [-R <replace>] [file|wildcard ...]"
+    )?;
+    writeln!(
+        w,
+        "   or: fart [options] [--] <wildcard>[,...] [find_string] [replace_string]"
     )?;
     writeln!(w)?;
     writeln!(w, "Options:")?;
     writeln!(w, " -h, --help          Show this help message (ignores other options)")?;
     writeln!(w, " -q, --quiet         Suppress output to stdio / stderr")?;
     writeln!(w, " -V, --verbose       Show more information")?;
+    writeln!(w, " -F, --find <str>    Find string (all positional args are files/wildcards)")?;
+    writeln!(w, " -R, --replace <str> Replace string (requires -F/--find)")?;
     writeln!(w, " -r, --recursive     Process sub-folders recursively")?;
     writeln!(w, " -c, --count         Only show filenames, match counts and totals")?;
     writeln!(w, " -i, --ignore-case   Case insensitive text comparison")?;
@@ -407,18 +606,59 @@ mod tests {
         assert!(opts.recursive);
         assert!(opts.ignore_case);
         assert!(opts.binary);
-        assert_eq!(opts.wildcard.as_deref(), Some(&b"*.txt"[..]));
+        assert_eq!(opts.targets, vec![b"*.txt".to_vec()]);
         assert_eq!(opts.find.as_deref(), Some(&b"-foo"[..]));
         assert_eq!(opts.replace.as_deref(), Some(&b"-bar"[..]));
     }
 
     #[test]
-    fn stdin_dash_is_wildcard() {
+    fn stdin_dash_is_target() {
         let (opts, msgs) = parse_args(["-i", "-", "foo", "bar"]);
         assert!(msgs.is_empty());
         assert!(opts.ignore_case);
-        assert_eq!(opts.wildcard.as_deref(), Some(&b"-"[..]));
+        assert_eq!(opts.targets, vec![b"-".to_vec()]);
         assert_eq!(opts.find.as_deref(), Some(&b"foo"[..]));
         assert_eq!(opts.replace.as_deref(), Some(&b"bar"[..]));
+    }
+
+    #[test]
+    fn explicit_find_and_replace_flags_accept_shell_expanded_files() {
+        let (opts, msgs) = parse_args(["-iF", "-foo", "-R", "-bar", "a.txt", "b.txt", "c.txt"]);
+        assert!(msgs.is_empty());
+        assert!(!opts.help);
+        assert!(opts.ignore_case);
+        assert_eq!(opts.find.as_deref(), Some(&b"-foo"[..]));
+        assert_eq!(opts.replace.as_deref(), Some(&b"-bar"[..]));
+        assert_eq!(
+            opts.targets,
+            vec![b"a.txt".to_vec(), b"b.txt".to_vec(), b"c.txt".to_vec()]
+        );
+
+        // Inline syntax + defaults to stdin when no files passed
+        let (opts2, msgs2) = parse_args(["--find=foo", "--replace=bar"]);
+        assert!(msgs2.is_empty());
+        assert!(!opts2.help);
+        assert_eq!(opts2.find.as_deref(), Some(&b"foo"[..]));
+        assert_eq!(opts2.replace.as_deref(), Some(&b"bar"[..]));
+        assert_eq!(opts2.targets, vec![b"-".to_vec()]);
+    }
+
+    #[test]
+    fn explicit_replace_without_find_is_error() {
+        let (opts, msgs) = parse_args(["-R", "bar", "a.txt"]);
+        assert!(opts.help);
+        assert!(msgs.iter().any(|m| m.contains("requires -F/--find")));
+    }
+
+    #[test]
+    fn shell_expanded_legacy_mode_shows_helpful_hint() {
+        let (opts, msgs) = parse_args(["a.txt", "b.txt", "c.txt", "foo", "bar"]);
+        assert!(opts.help);
+        assert!(msgs.iter().any(|m| m.contains("shell expand a wildcard")));
+        assert!(msgs.iter().any(|m| m.contains("fart -F <find>")));
+
+        let (opts_rm, msgs_rm) = parse_args(["--remove", "a.txt", "b.txt", "foo"]);
+        assert!(opts_rm.help);
+        assert!(msgs_rm.iter().any(|m| m.contains("--remove -F <find>")));
     }
 }

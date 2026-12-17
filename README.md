@@ -5,12 +5,15 @@
 Find And Replace Text command line utility. Rewritten in Rust (zero external dependencies) with binary-safe, encoding-agnostic streaming using overlapping fixed-size read buffers.
 
 ```
-Usage: fart [options] [--] <wildcard>[,...] [find_string] [replace_string]
+Usage: fart [options] -F <find> [-R <replace>] [file|wildcard ...]
+   or: fart [options] [--] <wildcard>[,...] [find_string] [replace_string]
 
 Options:
  -h, --help          Show this help message (ignores other options)
  -q, --quiet         Suppress output to stdio / stderr
  -V, --verbose       Show more information
+ -F, --find <str>    Find string (all positional args are files/wildcards)
+ -R, --replace <str> Replace string (requires -F/--find)
  -r, --recursive     Process sub-folders recursively
  -c, --count         Only show filenames, match counts and totals
  -i, --ignore-case   Case insensitive text comparison
@@ -29,6 +32,19 @@ Options:
  -b, --backup        Make a backup of each changed file
  -p, --preview       Do not change the files but print the changes
 ```
+
+## Unix Shell Ergonomics
+
+On Unix shells (bash, zsh, fish), unquoted globs like `*.txt` are expanded before `fart` runs. Use `-F`/`--find` and `-R`/`--replace` so any number of shell-expanded files or directories can be passed directly:
+
+```sh
+fart -F foo -R bar *.txt          # replace across shell-expanded files
+fart -F foo *.txt                 # search across shell-expanded files
+fart -r -F foo -R bar src         # recurse a directory without trailing slash
+fart -q -F foo -R bar < in > out  # no file args defaults to stdin/stdout
+```
+
+The classic positional syntax (`fart "*.txt" foo bar`) remains fully supported for backwards compatibility.
 
 ## Building & Testing
 
