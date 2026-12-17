@@ -87,7 +87,11 @@ jobs:
         if: matrix.native && runner.os != 'Windows'
         shell: bash
         run: |
-          out=$(printf 'hello world' | "target/${{ matrix.target }}/release/fart" -q - hello fart || true)
+          set +e
+          out=$(printf 'hello world' | "target/${{ matrix.target }}/release/fart" -q - hello fart)
+          code=$?
+          set -e
+          test "$code" -eq 1
           test "$out" = "fart world"
 
       - name: Smoke test release binary (Windows)
@@ -95,7 +99,10 @@ jobs:
         shell: pwsh
         run: |
           $out = "hello world" | & "target\${{ matrix.target }}\release\fart.exe" -q - hello fart
+          $code = $LASTEXITCODE
+          if ($code -ne 1) { throw "Unexpected exit code: $code" }
           if ($out -ne "fart world") { throw "Unexpected smoke test output: $out" }
+          exit 0
 
       - name: Package archive (tar.gz)
         if: matrix.archive == 'tar.gz'
