@@ -2,21 +2,20 @@
 , lib ? pkgs.lib
 }:
 
-pkgs.stdenv.mkDerivation {
-
+pkgs.rustPlatform.buildRustPackage {
   pname = "fart";
-  version = "git";
+  version = "2.0.0";
 
   src = lib.cleanSource ./.;
 
-  buildPhase = ''
-    patchShebangs ./mk
-    ./mk
-  '';
+  cargoLock = {
+    lockFile = ./Cargo.lock;
+  };
 
-  installPhase = ''
-    mkdir -p $out/bin
-    install -Dm755 fart $out/bin/fart
-  '';
-
+  meta = with lib; {
+    description = "Find And Replace Text command line utility";
+    homepage = "https://github.com/lionello/fart-it";
+    license = licenses.gpl2Plus;
+    mainProgram = "fart";
+  };
 }

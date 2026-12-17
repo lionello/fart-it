@@ -2,7 +2,7 @@
 
 ![GitHub release](https://img.shields.io/github/v/release/lionello/fart-it)
 
-Find And Replace Text command line utility. New & improved version of the well-known grep command, with advanced features such as: case-adaption of the replace string; find (& replace) in filenames.
+Find And Replace Text command line utility. Rewritten in Rust (zero external dependencies) with binary-safe, encoding-agnostic streaming using overlapping fixed-size read buffers.
 
 ```
 Usage: fart [options] [--] <wildcard>[,...] [find_string] [replace_string]
@@ -23,8 +23,28 @@ Options:
      --cvs           Skip cvs dirs; execute "cvs edit" before changing files
      --svn           Skip svn dirs
      --git           Skip git dirs (default)
+     --no-git        Do not skip git dirs
      --remove        Remove all occurences of the find_string
  -a, --adapt         Adapt the case of replace_string to found string
  -b, --backup        Make a backup of each changed file
  -p, --preview       Do not change the files but print the changes
 ```
+
+## Building & Testing
+
+```sh
+cargo build --release
+cargo test
+```
+
+Or with Nix:
+
+```sh
+nix-build
+```
+
+## Binary & Encoding Support
+
+- All matching, case-folding, C-style escape expansion, and streaming I/O operate on raw byte slices (`&[u8]`) rather than NUL-terminated strings or UTF-8-validated text.
+- Streaming search and replacement use fixed-size overlapping read buffers (`64 KiB + overlap`), preserving both pattern overlap (`M - 1` bytes) and whole-word lookbehind/lookahead (`prev_byte` + `M` bytes) across chunk boundaries.
+- Non-ASCII text encodings (UTF-8, ISO-8859-1, Windows-1252, Shift-JIS, etc.) are no longer misclassified as binary; arbitrary binary files (including embedded `\0` bytes and UTF-16 byte sequences) are supported with `-B` / `--binary` (and `-C` / `--c-style` for `\xHH`/`\0` byte escapes).
