@@ -1,36 +1,160 @@
-name: Build
+name: Build and Release
 
 on:
   push:
+    branches: [master]
+    tags: ['v*']
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+    name: Build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+            archive: tar.gz
+            native: true
+            musl: true
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+            archive: tar.gz
+            native: true
+            musl: true
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            archive: tar.gz
+            native: false
+            musl: false
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            archive: tar.gz
+            native: true
+            musl: false
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            archive: zip
+            native: true
+            musl: false
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+            archive: zip
+            native: true
+            musl: false
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install musl tools
+        if: matrix.musl
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+
       - name: Test
-        run: cargo test --locked
-      - name: Build (Release)
-        run: cargo build --release --locked
-      - name: Zip (Linux, macOS)
+        if: matrix.native
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+        run: cargo test --locked --target ${{ matrix.target }}
+
+      - name: Build release binary (Unix)
         if: runner.os != 'Windows'
-        run: zip -j fart-${{ matrix.os }}.zip target/release/fart
-      - name: Zip (Windows)
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Build release binary (Windows, static CRT)
         if: runner.os == 'Windows'
-        run: Compress-Archive -Path target\release\fart.exe -DestinationPath fart-${{ matrix.os }}.zip
-      - uses: actions/upload-artifact@v4
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Smoke test release binary (Unix)
+        if: matrix.native && runner.os != 'Windows'
+        shell: bash
+        run: |
+          set +e
+          out=$(printf 'hello world' | "target/${{ matrix.target }}/release/fart" -q - hello fart)
+          code=$?
+          set -e
+          test "$code" -eq 1
+          test "$out" = "fart world"
+
+      - name: Smoke test release binary (Windows)
+        if: matrix.native && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $out = "hello world" | & "target\${{ matrix.target }}\release\fart.exe" -q - hello fart
+          $code = $LASTEXITCODE
+          if ($code -ne 1) { throw "Unexpected exit code: $code" }
+          if ($out -ne "fart world") { throw "Unexpected smoke test output: $out" }
+          exit 0
+
+      - name: Package archive (tar.gz)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/fart" dist/
+          cp README.md dist/
+          tar -czf "fart-${{ matrix.target }}.tar.gz" -C dist fart README.md
+
+      - name: Package archive (zip)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "target\${{ matrix.target }}\release\fart.exe" dist\
+          Copy-Item README.md dist\
+          Compress-Archive -Path dist\fart.exe, dist\README.md -DestinationPath "fart-${{ matrix.target }}.zip"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fart-${{ matrix.os }}
-          path: fart-*.zip
-      - name: Release
-        uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/')
+          name: fart-${{ matrix.target }}
+          path: fart-${{ matrix.target }}.${{ matrix.archive }}
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [build]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          files: fart-*.zip
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: release-artifacts
+        run: |
+          sha256sum fart-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          files: |
+            release-artifacts/fart-*
+            release-artifacts/SHA256SUMS.txt
           generate_release_notes: true
-          append_body: true
+          fail_on_unmatched_files: true
