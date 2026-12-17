@@ -71,6 +71,15 @@ jobs:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
         run: cargo test --locked --target ${{ matrix.target }}
 
+      - name: Test file ownership as root (Linux)
+        if: matrix.musl
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUNNER: sudo -n
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER: sudo -n
+        run: cargo test --locked --target ${{ matrix.target }} --test integration replacement_preserves_linux_ownership_and_mode -- --ignored --exact
+
       - name: Build release binary (Unix)
         if: runner.os != 'Windows'
         env:

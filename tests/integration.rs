@@ -64,6 +64,42 @@ fn run_fart_stdin(dir: &Path, args: &[&str], stdin_bytes: &[u8]) -> Output {
     output
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires root to create a file owned by another user"]
+fn replacement_preserves_linux_ownership_and_mode() {
+    use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
+
+    let tmp = TempDir::new("ownership");
+    let path = tmp.path().join("sample.txt");
+    let backup = tmp.path().join("sample.txt.bak");
+
+    for options in [&[][..], &["-b"][..]] {
+        fs::write(&path, "hello world\n").unwrap();
+        chown(&path, Some(65534), Some(65534)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o6750)).unwrap();
+
+        let mut args = options.to_vec();
+        args.extend(["sample.txt", "hello", "goodbye"]);
+        let out = run_fart(tmp.path(), &args);
+        assert_eq!(out.status.code(), Some(1), "{:?}", out);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "goodbye world\n");
+
+        let after = fs::metadata(&path).unwrap();
+        assert_eq!(after.uid(), 65534);
+        assert_eq!(after.gid(), 65534);
+        assert_eq!(after.permissions().mode() & 0o7777, 0o6750);
+
+        if !options.is_empty() {
+            assert_eq!(fs::read_to_string(&backup).unwrap(), "hello world\n");
+            let original = fs::metadata(&backup).unwrap();
+            assert_eq!(original.uid(), after.uid());
+            assert_eq!(original.gid(), after.gid());
+            assert_eq!(original.mode(), after.mode());
+        }
+    }
+}
+
 #[test]
 fn find_mode_and_comma_wildcards_and_vcs_skip() {
     let tmp = TempDir::new("find_mode");

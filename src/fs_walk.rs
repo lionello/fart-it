@@ -3,6 +3,8 @@
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::{fchown, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -337,10 +339,26 @@ impl<'a, W: Write> LazyTempFileSink<'a, W> {
         }
     }
 
-    fn finish(mut self) -> io::Result<Option<PathBuf>> {
+    fn finish(mut self, source: &File) -> io::Result<Option<PathBuf>> {
         if let Some(mut w) = self.writer.take() {
             w.flush()?;
-            drop(w);
+            let source_metadata = source.metadata()?;
+            let temp_file = w.get_ref();
+            #[cfg(unix)]
+            {
+                let temp_metadata = temp_file.metadata()?;
+                let uid =
+                    (source_metadata.uid() != temp_metadata.uid()).then_some(source_metadata.uid());
+                let gid =
+                    (source_metadata.gid() != temp_metadata.gid()).then_some(source_metadata.gid());
+                if uid.is_some() || gid.is_some() {
+                    fchown(temp_file, uid, gid).map_err(|e| {
+                        io::Error::new(e.kind(), format!("could not preserve ownership: {e}"))
+                    })?;
+                }
+            }
+            // Writes and ownership changes can clear the setuid and setgid bits.
+            temp_file.set_permissions(source_metadata.permissions())?;
         }
         Ok(self.tmp_path.take())
     }
@@ -495,8 +513,6 @@ pub fn replace_file<W: Write>(
         };
     }
 
-    let orig_perms = fs::metadata(path).ok().map(|m| m.permissions());
-
     let mut sink = LazyTempFileSink::new(path, display_name, opts, out);
     let count = match replace_stream(&mut file, replacer, &mut sink) {
         Ok(c) => c,
@@ -515,16 +531,13 @@ pub fn replace_file<W: Write>(
         }
     };
 
-    // Close source file BEFORE renaming/removing on Windows.
-    drop(file);
-
-    let tmp_path = match sink.finish() {
+    let tmp_path = match sink.finish(&file) {
         Ok(p) => p,
         Err(e) => {
             let _ = out.flush();
             let _ = writeln!(
                 io::stderr(),
-                "Error: unable to flush temporary file for {display_name}: {e}"
+                "Error: unable to finalize temporary file for {display_name}: {e}"
             );
             return FileReplaceOutcome {
                 matched_count: 0,
@@ -532,6 +545,9 @@ pub fn replace_file<W: Write>(
             };
         }
     };
+
+    // Close source file BEFORE renaming/removing on Windows.
+    drop(file);
 
     if count == 0 {
         return FileReplaceOutcome {
@@ -549,10 +565,6 @@ pub fn replace_file<W: Write>(
 
     if opts.count && !opts.quiet {
         let _ = writeln!(out, "{display_name} [{count}]");
-    }
-
-    if let Some(perms) = orig_perms {
-        let _ = fs::set_permissions(&tmp_path, perms);
     }
 
     if opts.cvs {
