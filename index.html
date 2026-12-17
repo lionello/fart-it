@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Find And Replace Text, a command-line utility by Lionello Lunesu.">
+  <title>FART · Find And Replace Text</title>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0 auto;
+      max-width: 54rem;
+      padding: 2rem 1.25rem;
+      background: #000;
+      color: #fff;
+      font: 1rem/1.5 system-ui, sans-serif;
+    }
+    h1 { line-height: 1.15; }
+    img { max-width: 100%; height: auto; }
+    a { color: #9cd0ff; }
+    nav { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; }
+    pre { overflow-x: auto; padding: 1rem; background: #171717; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>FART · Find And Replace Text</h1>
+    <img src="fart1.gif" width="378" height="54" alt="FART logo">
+    <p>Find And Replace Text command line utility. New &amp; improved version of the well-known grep command, with advanced features such as: case-adaption of the replace string; find (&amp; replace) in filenames.</p>
+    <nav aria-label="Project links">
+      <a href="https://github.com/lionello/fart-it/releases/latest">Download the latest release</a>
+      <a href="https://github.com/lionello/fart-it">View source on GitHub</a>
+      <a href="https://github.com/lionello/fart-it/issues">Report an issue</a>
+    </nav>
+    <h2>Command-line usage</h2>
+    <pre><code>Usage: fart [options] [--] &lt;wildcard&gt;[,...] [find_string] [replace_string]
+
+Options:
+ -h, --help          Show this help message (ignores other options)
+ -q, --quiet         Suppress output to stdio / stderr
+ -V, --verbose       Show more information
+ -r, --recursive     Process sub-folders recursively
+ -c, --count         Only show filenames, match counts and totals
+ -i, --ignore-case   Case insensitive text comparison
+ -v, --invert        Print lines NOT containing the find string
+ -n, --line-number   Print line number before each line (1-based)
+ -w, --word          Match whole word (uses C syntax, like grep)
+ -f, --filename      Find (and replace) filename instead of contents
+ -B, --binary        Also search (and replace) in binary files (CAUTION)
+ -C, --c-style       Allow C-style extended characters (\xFF\0\t\n\r\\ etc.)
+     --cvs           Skip cvs dirs; execute &quot;cvs edit&quot; before changing files
+     --svn           Skip svn dirs
+     --git           Skip git dirs (default)
+     --remove        Remove all occurences of the find_string
+ -a, --adapt         Adapt the case of replace_string to found string
+ -b, --backup        Make a backup of each changed file
+ -p, --preview       Do not change the files but print the changes</code></pre>
+  </main>
+</body>
+</html>
